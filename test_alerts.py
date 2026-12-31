@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import patch, AsyncMock
+from unittest.mock import patch, AsyncMock, MagicMock
 from types import SimpleNamespace as NS
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -40,14 +40,17 @@ class AlertTests(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.check=AsyncMock(return_value=False)
         self.created=0
+        self.enabled=AsyncMock(return_value=True)
+        self.release=AsyncMock()
+        self.status=200
         async def handler(request):
             self.created+=1
-            return web.json_response(await request.json())
+            return web.json_response(await request.json(),status=self.status)
         scope=dict(__package__="fixture")
         stub=NS(_require_user_id=lambda request:10, _sale_mode_base=lambda mode:mode,
                 _json_error=lambda status,code,msg:web.json_response(dict(error=code),status=status))
-        ctx=NS(settings=NS(tariffs_config=NS(require=lambda key:NS(squad_uuids=["a"]))))
-        with patch.dict(sys.modules,{"fixture.allocation":NS(available=self.check),
+        ctx=NS(session_factory=MagicMock(),settings=NS(tariffs_config=NS(require=lambda key:NS(squad_uuids=["a"]))))
+        with patch.dict(sys.modules,{"fixture.runtime":NS(reserve=self.check,enabled=self.enabled,release=self.release),
                      "bot.app.web.webapp.billing_payments":stub}):
             exec(Path("checkout.py").read_text(),scope)
             app=web.Application(middlewares=[scope["guard"](ctx,None,100)])
@@ -79,3 +82,16 @@ class AlertTests(IsolatedAsyncioTestCase):
             result=await self.client.post("/api/payments",json=dict(tariff_key="prime",**extra))
             self.assertEqual(result.status,200)
         self.check.assert_not_called()
+
+    async def test_simulation(self):
+        self.enabled.return_value=False
+        response=await self.client.post("/api/payments",json={"tariff_key":"prime"})
+        self.assertEqual(response.status,200)
+        self.check.assert_not_called()
+
+    async def test_reject_releases_ticket(self):
+        self.status=400
+        self.check.return_value="reservation"
+        response=await self.client.post("/api/payments",json={"tariff_key":"prime"})
+        self.assertEqual(response.status,400)
+        self.assertEqual(self.release.await_args.args[1:],(10,"reservation"))

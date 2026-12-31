@@ -41,22 +41,27 @@ async def scan(ctx, pool):
 async def save_import(ctx, users, assignments):
     async with ctx.session_factory() as s, s.begin():
         await lock(s)
-        if set((await s.execute(text(ACTIVE))).all()) != users:
-            raise RuntimeError("Subscriptions changed during import")
-        existing = dict((await s.execute(text(f"SELECT uid,squad FROM {TABLE}"))).all())
-        if any(existing.get(u,q) != q for u,q in assignments.items()):
-            raise RuntimeError("Conflicting assignment")
-        new = [dict(uid=u,q=q) for u,q in assignments.items() if u not in existing]
-        if new:
-            await s.execute(text(f"INSERT INTO {TABLE}(uid,squad) VALUES (:uid,:q)"),new)
-        return len(new)
+        return await import_locked(s,users,assignments)
 
-async def resolve(ctx, *, catalog, limit):
+async def import_locked(s,users,assignments):
+    if set((await s.execute(text(ACTIVE))).all()) != users:
+        raise RuntimeError("Subscriptions changed during import")
+    existing = dict((await s.execute(text(f"SELECT uid,squad FROM {TABLE}"))).all())
+    if any(existing.get(u,q) != q for u,q in assignments.items()):
+        raise RuntimeError("Conflicting assignment")
+    new = [dict(uid=u,q=q) for u,q in assignments.items() if u not in existing]
+    if new:
+        await s.execute(text(f"INSERT INTO {TABLE}(uid,squad) VALUES (:uid,:q)"),new)
+    return len(new)
+
+async def resolve(ctx, *, catalog, limit, check_mode=None):
     pool, ready = await asyncio.wait_for(catalog.read(), 8)
     if not set(ctx.managed_internal_squads).intersection(pool):
         return None
     s = ctx.session
     await lock(s)
+    if check_mode and not await check_mode(s):
+        return None
     await s.flush()
     limit = await capacity(s,limit)
     missing = await s.scalar(text(f"""SELECT EXISTS (
@@ -70,18 +75,32 @@ async def resolve(ctx, *, catalog, limit):
         FROM {TABLE} b"""))).all()
     counts = Counter(q for _,q,live in rows if live)
     prev, live = next(((q,b) for u,q,b in rows if u==ctx.user_id),(None,False))
-    if live and prev not in pool:
-        raise RuntimeError("Active squad missing")
+    if any(active and squad not in pool for _,squad,active in rows):
+        raise RuntimeError("Reserved or active squad missing")
+    if ctx.trigger=="checkout" and live:
+        if check_mode:
+            await s.execute(text(f"""UPDATE {TABLE} SET ticket=NULL,
+                hold_until=greatest(hold_until,statement_timestamp()+interval '15 minutes')
+                WHERE uid=:uid AND hold_until>statement_timestamp()"""),dict(uid=ctx.user_id))
+        return None
     if ctx.trigger == "sync" and not live:
         if prev is None:
             raise RuntimeError("Unknown user during sync")
         return PanelSquadResolution(removed_internal_squads=pool)
     picked = prev if live else choose(ready,counts,prev,False,limit)
     if ctx.trigger != "sync":
+        duration = 900 if ctx.trigger=="checkout" else 120
         await s.execute(text(f"""INSERT INTO {TABLE}(uid,squad,hold_until)
-          VALUES (:uid,:q,statement_timestamp()+interval '2 minutes')
+          VALUES (:uid,:q,statement_timestamp()+interval '1 second' * :seconds)
           ON CONFLICT(uid) DO UPDATE SET squad=excluded.squad,hold_until=excluded.hold_until
-        """),dict(uid=ctx.user_id,q=picked))
+        """),dict(uid=ctx.user_id,q=picked,seconds=duration))
+        if check_mode:
+            await s.execute(text(f"UPDATE {TABLE} SET ticket=:ticket WHERE uid=:uid"),
+                dict(uid=ctx.user_id,ticket=getattr(ctx,"ticket",None)))
+            from .runtime import EVENTS
+            await s.execute(text(f"""INSERT INTO {EVENTS}(actor,event,squad,detail)
+                VALUES (:uid,:event,:q,:label)"""),dict(uid=ctx.user_id,event=ctx.trigger,q=picked,
+                label=getattr(catalog,"names",{}).get(picked)))
     return PanelSquadResolution(extra_internal_squads=(picked,),
         removed_internal_squads=tuple(q for q in pool if q!=picked))
 
@@ -122,25 +141,3 @@ async def reservations(ctx, users, assignments, pool):
         if u is None and locked:
             held[q] += 1
     return held
-
-
-async def available(ctx, catalog, uid, squads, default):
-    """Read-only preflight for a standard new Mini App subscription."""
-    pool, ready = await catalog.read()
-    if not pool:
-        raise RuntimeError("No customer squads")
-    if not set(squads).intersection(pool):
-        return True
-    async with ctx.session_factory() as s:
-        limit = await capacity(s, default)
-        rows = (await s.execute(text(f"""
-            SELECT a.user_id,b.uid,b.squad FROM ({ACTIVE}) a
-            FULL JOIN {TABLE} b ON a.user_id=b.uid
-            WHERE a.user_id IS NOT NULL OR b.hold_until > statement_timestamp()
-        """))).all()
-    if any(slot is None or q not in pool for _,slot,q in rows):
-        raise RuntimeError("Reconcile active users before checkout")
-    if any(slot == uid for _,slot,_ in rows):
-        return True
-    counts = Counter(q for _,_,q in rows)
-    return any(counts[q] < limit for q in ready)

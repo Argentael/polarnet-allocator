@@ -12,6 +12,12 @@ async def main():
     with patch.dict(sys.modules,{"bot.infra.panel_squads":NS(PanelSquadResolution=NS),
                                   "fixture.policy":policy}):
         exec(Path("allocation.py").read_text(), scope)
+    sys.modules["fixture.allocation"]=NS(**scope)
+    import discovery
+    sys.modules["fixture.discovery"]=discovery
+    runtime=dict(__package__="fixture")
+    exec(Path("runtime.py").read_text(),runtime)
+    sys.modules["fixture.runtime"]=NS(**runtime)
     schema = "test_allocator_"+secrets.token_hex(8)
     db = create_async_engine(os.environ["ALLOCATOR_TEST_URL"],pool_size=20,
         connect_args={"server_settings":{"search_path":schema}})
@@ -22,6 +28,7 @@ async def main():
         for fn in ["upgrade","config_upgrade"]*2:
             await conn.run_sync(scope[fn])
             await conn.run_sync(monitor.alerts_upgrade)
+            await conn.run_sync(runtime["upgrade"])
     async def place(uid):
         async with sessions() as session,session.begin():
             ctx = NS(session=session,user_id=uid,managed_internal_squads=('a',),trigger='activation')
@@ -63,9 +70,9 @@ async def main():
         assert not await held()
         assert await place(26)==1
         catalog=NS(read=AsyncMock(return_value=(("a",),("a",))))
-        assert await scope["available"](ctx,catalog,26,["a"],100)
-        assert not await scope["available"](ctx,catalog,27,["a"],100)
-        assert await scope["available"](ctx,catalog,27,["other"],100)
+        async with sessions() as s:
+            assert not await runtime["enabled"](s)
+            assert not await runtime["route"](NS(session=s,managed_internal_squads=("a",)),catalog=None,limit=1)
         # A is full. Two simultaneous signups compete for the last slot in B.
         both=NS(read=AsyncMock(return_value=(("a","b"),("a","b"))))
         async def signup(uid, trigger="activation"):
@@ -84,6 +91,42 @@ async def main():
         assert winners.count("b")==1 and winners.count(None)==1
         assert await signup(27+winners.index("b"),"extension")=="b"
         print("PASS: A full, B assigned once, extension sticky, service preserved")
+        async with sessions() as s,s.begin():
+            await s.execute(text("DELETE FROM ext_polarnet_allocator_slots"))
+            await s.execute(text("UPDATE subscriptions SET end_date=now()+interval '1 day'"))
+        runtime["Catalog"]=lambda panel:both
+        runtime["scan"]=AsyncMock(return_value=({(25,"user25")},{25:"a"}))
+        ctx.services={"panel_service":None}
+        assert await runtime["change"](ctx,42,True,0)==1
+        async def hold(uid):
+            return await runtime["reserve"](ctx,both,uid,("a",),100)
+        results=await asyncio.gather(*(hold(i) for i in range(50,70)))
+        assert sum(map(bool,results))==1
+        winner=next(i for i,v in enumerate(results) if v)
+        await runtime["release"](ctx,50+winner,results[winner])
+        assert await hold(50+winner)
+        assert await hold(50+winner)
+        assert await hold(25)
+        async with sessions() as s:
+            assert len(await runtime["journal"](s))==4
+        await runtime["change"](ctx,42,False,None)
+        assert await hold(100)
+        try:
+            await runtime["change"](ctx,42,True,0)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Stale activation")
+        runtime["scan"].return_value=({(25,"user25")},{25:"b"})
+        try:
+            await runtime["change"](ctx,42,True,2)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("Conflicting import")
+        async with sessions() as s:
+            assert not await runtime["enabled"](s)
+        print("PASS: atomic import, 20 checkout attempts / 1 winner, stop and stale enable")
         monitor.authorized=AsyncMock(return_value=True)
         ctx.bot=NS(send_message=AsyncMock())
         await monitor.subscribe(ctx,42,True)

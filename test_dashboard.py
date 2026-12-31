@@ -44,6 +44,8 @@ class DashboardTests(IsolatedAsyncioTestCase):
         await self.command(self.msg)
         call=self.msg.answer.await_args
         self.assertIn("Нет доступных мест",call.args[0])
+        self.assertIn("Превышение на 5",call.args[0])
+        self.assertNotIn("200%",call.args[0])
         self.assertIn("Сохранённый лимит · 100",call.args[0])
         await self.click(call.kwargs["reply_markup"].inline_keyboard[0][0].callback_data)
         self.assertEqual(self.preview.await_args.args[1],5)

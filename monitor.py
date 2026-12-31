@@ -69,7 +69,7 @@ async def deliver(ctx, recipient, report, lab):
         else:
             current, lines = changes(before, report)
         if lines:
-            title = "🐻 POLARNET · " + ("Стенд" if lab else "Симуляция")
+            title = "🐻 POLARNET · " + ("Распределение" if lab else "Симуляция")
             await asyncio.wait_for(ctx.bot.send_message(
                 recipient, (title+"\n\n"+"\n".join(lines))[:3900], parse_mode=None), 8)
         if current != before:
@@ -85,6 +85,7 @@ async def tick(ctx, preview, lab, default):
         if not recipients:
             return
         limit = await capacity(s, default)
+        lab = await lab(s)
     try:
         report = await asyncio.wait_for(preview(ctx, limit, detailed=True), 60)
     except Exception:

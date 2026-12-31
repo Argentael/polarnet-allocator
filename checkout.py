@@ -1,15 +1,19 @@
-"""Lab-only guard for POST /api/payments in MiniShop 3.9.1."""
+"""Runtime guard for POST /api/payments in MiniShop 3.9.1."""
 import asyncio
 from aiohttp import web
 
 
 def guard(ctx, catalog, default):
-    from .allocation import available
+    from .runtime import reserve, enabled, release
     from bot.app.web.webapp.billing_payments import _require_user_id, _json_error, _sale_mode_base
 
     @web.middleware
     async def preflight(request, handler):
         if request.method != "POST" or request.path != "/api/payments":
+            return await handler(request)
+        async with ctx.session_factory() as session:
+            active = await enabled(session)
+        if not active:
             return await handler(request)
         uid = _require_user_id(request)
         try:
@@ -29,12 +33,21 @@ def guard(ctx, catalog, default):
             tariff = cfg.require(key)
         except KeyError:
             return await handler(request)
+        ok=True
         if tariff.squad_uuids:
             try:
-                ok = await asyncio.wait_for(available(ctx,catalog,uid,tariff.squad_uuids,default), 8)
+                ok = await asyncio.wait_for(reserve(ctx,catalog,uid,tariff.squad_uuids,default), 8)
             except Exception:
                 return _json_error(503,"allocator_unavailable","Не удалось проверить места. Попробуйте позже.")
             if not ok:
                 return _json_error(409,"allocator_full","Свободных мест пока нет. Попробуйте позже.")
-        return await handler(request)
+        try:
+            response=await handler(request)
+        except web.HTTPClientError:
+            if isinstance(ok,str):
+                await release(ctx,uid,ok)
+            raise
+        if isinstance(ok,str) and 400<=response.status<500:
+            await release(ctx,uid,ok)
+        return response
     return preflight

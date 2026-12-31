@@ -14,13 +14,15 @@ class AdminTests(IsolatedAsyncioTestCase):
         stub=NS(scan=None,save_import=None,upgrade=None,resolve=None,config_upgrade=None,
                 capacity=AsyncMock(return_value=100),set_capacity=self.save)
         app=web.Application()
-        with patch.dict(sys.modules,{"fixture.allocation":stub,
+        self.runtime=NS(state=AsyncMock(return_value=(False,0)),journal=AsyncMock(return_value=[]),change=AsyncMock())
+        with patch.dict(sys.modules,{"fixture":NS(runtime=self.runtime),
+            "fixture.checkout":NS(guard=lambda *args:MagicMock()),"fixture.allocation":stub,
             "fixture.settings":NS(LIMIT=100,ENABLED=False),
-            "fixture.discovery":NS(Catalog=None,forecast=None),
+            "fixture.discovery":NS(Catalog=MagicMock(),forecast=None),
             "aiogram.filters":NS(Command=None),"bot.plugins.spec":NS(Plugin=object),
             "bot.app.web.admin_api_impl.auth":NS(_require_admin_user_id=self.auth)}):
             exec(Path("plugin.py").read_text(),scope)
-            scope["Allocator"]().setup_web(NS(session_factory=MagicMock()),app,scope="webapp")
+            scope["Allocator"]().setup_web(NS(session_factory=MagicMock(),services={"panel_service":None}),app,scope="webapp")
         self.scope=scope
         self.routes={r.method:r.handler for r in app.router.routes()}
 
@@ -56,4 +58,19 @@ class AdminTests(IsolatedAsyncioTestCase):
         self.scope["preview"]=AsyncMock(return_value=dict(rows=[],free=0,next=None))
         response=await self.routes["GET"](make_mocked_request("GET","/?preview=1"))
         self.assertEqual(json.loads(response.text)["free"],0)
+        self.save.assert_not_called()
+
+    async def test_confirmation(self):
+        for body in [{"action":"enable"},{"action":"enable","confirm":"ALLOCATE"}]:
+            req=make_mocked_request("POST","/",headers={"Content-Type":"application/json"})
+            req.json=AsyncMock(return_value=body)
+            with self.assertRaises(web.HTTPBadRequest):
+                await self.routes["POST"](req)
+        self.runtime.change.assert_not_awaited()
+
+    async def test_stop(self):
+        req=make_mocked_request("POST","/",headers={"Content-Type":"application/json"})
+        req.json=AsyncMock(return_value={"action":"stop"})
+        await self.routes["POST"](req)
+        self.assertEqual(self.runtime.change.await_args.args[2:],(False,None))
         self.save.assert_not_called()

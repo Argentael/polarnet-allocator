@@ -1,10 +1,11 @@
-"""Simulation by default. Allocation requires an explicit staging build."""
+"""Simulation by default. Shared transactional switch."""
 import asyncio
 from collections import Counter
 from bot.plugins.spec import Plugin
 from .discovery import Catalog, forecast
-from .settings import LIMIT, ENABLED
-from .allocation import scan, save_import, upgrade, resolve, config_upgrade, capacity, set_capacity
+from .settings import LIMIT
+from . import runtime
+from .allocation import scan, save_import, upgrade, config_upgrade, capacity, set_capacity
 from functools import partial
 
 def summarize(pool, ready, names, counts, held, limit):
@@ -35,8 +36,9 @@ async def preview(ctx, limit, importing=False, *, detailed=False):
         raise ValueError("No customer squads")
     users, assignments = await scan(ctx,pool)
     if importing:
-        if ENABLED:
-            return "Для импорта используйте сборку симуляции."
+        async with ctx.session_factory() as session:
+            if await runtime.enabled(session):
+                return "Импорт доступен в симуляции."
         n = await save_import(ctx,users,assignments)
         return f"Импортировано {n}. Проверено {len(users)}."
     held = await reservations(ctx,users,assignments,pool)
@@ -46,14 +48,15 @@ async def preview(ctx, limit, importing=False, *, detailed=False):
 
 class Allocator(Plugin):
     name="polarnet-allocator"
-    version="0.2.0-alpha.5"
+    version="0.3.0-beta.1"
     plugin_api_min_version=plugin_api_max_version=1
     def migrations(self):
         from db.migrator import Migration
         from .monitor import alerts_upgrade
         return [Migration(self.name+".0001_slots","Create allocator slots",upgrade),
                 Migration(self.name+".0002_config","Configure capacity",config_upgrade),
-                Migration(self.name+".0003_alerts","Store Telegram alert state",alerts_upgrade)]
+                Migration(self.name+".0003_alerts","Store Telegram alert state",alerts_upgrade),
+                Migration(self.name+".0004_runtime","Add mode and decision journal",runtime.upgrade)]
 
     def worker_tasks(self,ctx):
         from bot.plugins.spec import WorkerTaskSpec
@@ -61,32 +64,47 @@ class Allocator(Plugin):
         if ctx.bot is None or ctx.session_factory is None:
             return []
         return [WorkerTaskSpec(name="polarnet-allocator-monitor",
-            factory=partial(monitor, preview=preview, lab=ENABLED, default=LIMIT))]
+            factory=partial(monitor, preview=preview, lab=runtime.enabled, default=LIMIT))]
 
     def setup_web(self,ctx,app,*,scope):
         if scope != "webapp":
             return
         from aiohttp import web
         from bot.app.web.admin_api_impl.auth import _require_admin_user_id
-        if ENABLED:
-            from .checkout import guard
-            app.middlewares.append(guard(ctx, Catalog(ctx.services["panel_service"]), LIMIT))
+        from .checkout import guard
+        app.middlewares.append(guard(ctx, Catalog(ctx.services["panel_service"]), LIMIT))
         gate = asyncio.Lock()
 
         async def handler(request):
-            _require_admin_user_id(request)
+            actor = _require_admin_user_id(request)
             if request.method == "POST":
                 if request.content_type != "application/json":
                     raise web.HTTPUnsupportedMediaType()
                 try:
                     body = await request.json()
-                    value = body.get("limit") if isinstance(body,dict) else None
-                    async with ctx.session_factory() as s, s.begin():
-                        await set_capacity(s,value)
+                    if not isinstance(body,dict):
+                        raise ValueError()
+                    action=body.get("action","save")
+                    if action=="stop":
+                        await runtime.change(ctx,actor,False,None)
+                    elif action=="enable":
+                        if body.get("confirm")!="ALLOCATE" or type(body.get("revision")) is not int:
+                            raise ValueError()
+                        try:
+                            await asyncio.wait_for(runtime.change(ctx,actor,True,body["revision"]),30)
+                        except (ValueError,RuntimeError,TimeoutError):
+                            raise web.HTTPConflict() from None
+                    elif action=="save":
+                        async with ctx.session_factory() as s, s.begin():
+                            await set_capacity(s,body.get("limit"))
+                    else:
+                        raise ValueError()
                 except ValueError:
                     raise web.HTTPBadRequest()
             async with ctx.session_factory() as s:
                 limit=await capacity(s,LIMIT)
+                active,revision=await runtime.state(s)
+                events=await runtime.journal(s)
             data={}
             if request.method=="GET" and request.query.get("preview")=="1":
                 if gate.locked():
@@ -96,7 +114,7 @@ class Allocator(Plugin):
                         data=await asyncio.wait_for(preview(ctx,limit,detailed=True),20)
                     except Exception:
                         raise web.HTTPServiceUnavailable() from None
-            return web.json_response(dict(limit=limit,lab=ENABLED,**data),
+            return web.json_response(dict(limit=limit,lab=active,revision=revision,events=events,**data),
                                      headers={"Cache-Control":"no-store"})
 
         path="/api/admin/polarnet-allocator"
@@ -104,10 +122,9 @@ class Allocator(Plugin):
         app.router.add_post(path,handler)
 
     def setup(self,ctx):
-        if ENABLED:
-            from bot.infra.panel_squads import register_panel_squads_resolver
-            register_panel_squads_resolver(partial(resolve,catalog=Catalog(ctx.services["panel_service"]),limit=LIMIT))
+        from bot.infra.panel_squads import register_panel_squads_resolver
+        register_panel_squads_resolver(partial(runtime.route,catalog=Catalog(ctx.services["panel_service"]),limit=LIMIT))
 
     def setup_bot(self,ctx,*,user_root,admin_root):
         from .telegram_ui import attach
-        attach(admin_root, ctx, preview, capacity, LIMIT, ENABLED)
+        attach(admin_root, ctx, preview, capacity, LIMIT, runtime.enabled)

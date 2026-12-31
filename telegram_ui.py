@@ -13,7 +13,7 @@ LOG = logging.getLogger(__name__)
 
 
 def dashboard(data, limit, override, page, lab, alerts, settings=False):
-    mode = "🧪 Стенд · запись включена" if lab else "🟣 Симуляция · без назначений"
+    mode = "🟢 Распределение · запись включена" if lab else "🟣 Симуляция · без назначений"
     lines = ["🐻 <b>POLARNET · Allocator</b>", mode]
     suffix = f":{override}:{page}"
     buttons = []
@@ -43,12 +43,15 @@ def dashboard(data, limit, override, page, lab, alerts, settings=False):
                       f'Активных {active} · Резерв {held} · Свободно {data["free"]}']
         for r in rows[page*PAGE:(page+1)*PAGE]:
             used = r["active"] + r["reserved"]
-            pct = used*100//r["limit"]
+            pct = min(100,used*100//r["limit"])
+            excess = max(0,used-r["limit"])
             blocks = min(10, pct//10)
             status = {"offline":"⚫","full":"🔴","critical":"🟠","warning":"🟡","ok":"🟢"}[r["state"]]
             lines += ["", f'{status} <b>{escape(r["name"])}</b>',
                       f'<code>{"▰"*blocks}{"▱"*(10-blocks)}</code>  {pct}% · {used}/{r["limit"]}',
                       f'Активных {r["active"]} · Резерв {r["reserved"]} · Свободно {r["free"]}']
+            if excess:
+                lines.append(f"Превышение на {excess}")
             if r["state"]=="offline":
                 lines.append("Сквад недоступен")
         lines += ["", ("🎯 Следующий сквад\n<code>"+escape(data["next"])+"</code>"
@@ -79,6 +82,7 @@ def attach(router, ctx, preview, capacity, default, lab):
                         return
                     limit = await capacity(session, default)
                     alerts = await subscribed(session, uid)
+                    live = await lab(session) if callable(lab) else lab
                 if action=="import":
                     result = await asyncio.wait_for(preview(ctx, limit, True), 20)
                     return await message.answer(result, parse_mode=None)
@@ -88,7 +92,7 @@ def attach(router, ctx, preview, capacity, default, lab):
                 prefs = action in ("prefs","on","off")
                 data = None if prefs else await asyncio.wait_for(
                     preview(ctx, override or limit, detailed=True), 20)
-                body, markup = dashboard(data, limit, override, page, lab, alerts, prefs)
+                body, markup = dashboard(data, limit, override, page, live, alerts, prefs)
                 send = message.edit_text if edit else message.answer
                 await send(body, reply_markup=markup, parse_mode="HTML")
             except TelegramBadRequest as exc:
