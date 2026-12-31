@@ -47,18 +47,31 @@ async def preview(ctx, limit, importing=False, *, detailed=False):
 
 class Allocator(Plugin):
     name="polarnet-allocator"
-    version="0.2.0-alpha.3"
+    version="0.2.0-alpha.4"
     plugin_api_min_version=plugin_api_max_version=1
     def migrations(self):
         from db.migrator import Migration
+        from .monitor import alerts_upgrade
         return [Migration(self.name+".0001_slots","Create allocator slots",upgrade),
-                Migration(self.name+".0002_config","Configure capacity",config_upgrade)]
+                Migration(self.name+".0002_config","Configure capacity",config_upgrade),
+                Migration(self.name+".0003_alerts","Store Telegram alert state",alerts_upgrade)]
+
+    def worker_tasks(self,ctx):
+        from bot.plugins.spec import WorkerTaskSpec
+        from .monitor import monitor
+        if ctx.bot is None or ctx.session_factory is None:
+            return []
+        return [WorkerTaskSpec(name="polarnet-allocator-monitor",
+            factory=partial(monitor, preview=preview, lab=ENABLED, default=LIMIT))]
 
     def setup_web(self,ctx,app,*,scope):
         if scope != "webapp":
             return
         from aiohttp import web
         from bot.app.web.admin_api_impl.auth import _require_admin_user_id
+        if ENABLED:
+            from .checkout import guard
+            app.middlewares.append(guard(ctx, Catalog(ctx.services["panel_service"]), LIMIT))
         gate = asyncio.Lock()
 
         async def handler(request):
@@ -104,6 +117,11 @@ class Allocator(Plugin):
             async with lock:
                 try:
                     parts=message.text.split()
+                    if parts[1:] in (["alerts","on"],["alerts","off"]):
+                        from .monitor import subscribe
+                        result=await subscribe(ctx,message.from_user.id,parts[-1]=="on")
+                        await message.answer(result,parse_mode=None)
+                        return
                     importing=parts[1:]==["import","confirm"]
                     async with ctx.session_factory() as session:
                         limit=int(parts[1]) if len(parts)==2 else await capacity(session,LIMIT)

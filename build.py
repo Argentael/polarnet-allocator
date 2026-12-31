@@ -11,8 +11,10 @@ def build(runtime,rev,enabled,limit,key):
     pub=key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)
     prefix='backend/polarnet_allocator/'
     files={prefix+'__init__.py':Path('plugin.py').read_bytes(),prefix+'discovery.py':Path('discovery.py').read_bytes(),prefix+'policy.py':Path('policy.py').read_bytes(),prefix+'allocation.py':Path('allocation.py').read_bytes(),prefix+'settings.py':f'ENABLED={enabled!r}\nLIMIT={limit}\n'.encode()}
+    for module in ("monitor.py","checkout.py"):
+        files[prefix+module]=Path(module).read_bytes()
     files["frontend/admin.js"]=Path("admin.js").read_bytes()
-    m=dict(frontend=dict(entry="admin.js",settings_tabs=[dict(id="allocator",view="allocator",label="POLARNET Allocator",order=10)]),schema_version=1,id='polarnet-allocator',version='0.2.0-alpha.3',publisher='polarnet',publisher_public_key=base64.b64encode(pub).decode(),publisher_fingerprint=sha(pub),plugin_api=1,frontend_host_api=1,core_revision=rev,runtime=runtime,backend=dict(entry_point='polarnet_allocator:Allocator'),files={p:sha(b) for p,b in files.items()})
+    m=dict(frontend=dict(entry="admin.js",settings_tabs=[dict(id="allocator",view="allocator",label="POLARNET Allocator",order=10)]),schema_version=1,id='polarnet-allocator',version='0.2.0-alpha.4',publisher='polarnet',publisher_public_key=base64.b64encode(pub).decode(),publisher_fingerprint=sha(pub),plugin_api=1,frontend_host_api=1,core_revision=rev,runtime=runtime,backend=dict(entry_point='polarnet_allocator:Allocator'),files={p:sha(b) for p,b in files.items()})
     buf=io.BytesIO()
     with zipfile.ZipFile(buf,'w') as z:
         for p,b in files.items():z.writestr(p,b)
@@ -35,7 +37,7 @@ with tempfile.TemporaryDirectory() as d:
     assert c.reason=='publisher_not_trusted'
     with zipfile.ZipFile(io.BytesIO(data)) as z:z.extractall(d)
     sys.path.insert(0,d+'/backend')
-    from polarnet_allocator import Allocator
+    from polarnet_allocator import Allocator, monitor, checkout
     validate_plugin_api_compatibility(Allocator())
     from db.migrator import validate_migration_chains
     validate_migration_chains({Allocator.name:Allocator().migrations()})
@@ -59,5 +61,5 @@ if __name__=='__main__':
         with path.open('xb') as f:f.write(os.urandom(32))
     data,m=build(*info[0],enabled,limit,Ed25519PrivateKey.from_private_bytes(path.read_bytes()))
     for role in roles:print(role,docker(role,verify,data))
-    Path('polarnet-allocator-0.2.0-alpha.3-'+('lab' if enabled else 'simulation')+'.zip').write_bytes(data)
+    Path('polarnet-allocator-0.2.0-alpha.4-'+('lab' if enabled else 'simulation')+'.zip').write_bytes(data)
     print('Public key',m['publisher_public_key'],'Fingerprint',m['publisher_fingerprint'])

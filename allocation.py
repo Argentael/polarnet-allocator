@@ -122,3 +122,25 @@ async def reservations(ctx, users, assignments, pool):
         if u is None and locked:
             held[q] += 1
     return held
+
+
+async def available(ctx, catalog, uid, squads, default):
+    """Read-only preflight for a standard new Mini App subscription."""
+    pool, ready = await catalog.read()
+    if not pool:
+        raise RuntimeError("No customer squads")
+    if not set(squads).intersection(pool):
+        return True
+    async with ctx.session_factory() as s:
+        limit = await capacity(s, default)
+        rows = (await s.execute(text(f"""
+            SELECT a.user_id,b.uid,b.squad FROM ({ACTIVE}) a
+            FULL JOIN {TABLE} b ON a.user_id=b.uid
+            WHERE a.user_id IS NOT NULL OR b.hold_until > statement_timestamp()
+        """))).all()
+    if any(slot is None or q not in pool for _,slot,q in rows):
+        raise RuntimeError("Reconcile active users before checkout")
+    if any(slot == uid for _,slot,_ in rows):
+        return True
+    counts = Counter(q for _,_,q in rows)
+    return any(counts[q] < limit for q in ready)

@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch, AsyncMock
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
-import policy
+import policy, monitor
 
 async def main():
     scope = dict(__package__="fixture")
@@ -21,6 +21,7 @@ async def main():
         await conn.execute(text("CREATE TABLE subscriptions(user_id bigint,panel_user_uuid text,is_active boolean,suspended_at timestamptz,end_date timestamptz)"))
         for fn in ["upgrade","config_upgrade"]*2:
             await conn.run_sync(scope[fn])
+            await conn.run_sync(monitor.alerts_upgrade)
     async def place(uid):
         async with sessions() as session,session.begin():
             ctx = NS(session=session,user_id=uid,managed_internal_squads=('a',),trigger='activation')
@@ -61,6 +62,34 @@ async def main():
             await s.execute(text("UPDATE ext_polarnet_allocator_slots SET hold_until=now()-interval '3 minutes'"))
         assert not await held()
         assert await place(26)==1
+        catalog=NS(read=AsyncMock(return_value=(("a",),("a",))))
+        assert await scope["available"](ctx,catalog,26,["a"],100)
+        assert not await scope["available"](ctx,catalog,27,["a"],100)
+        assert await scope["available"](ctx,catalog,27,["other"],100)
+        ctx.settings=NS(ADMIN_IDS=[42])
+        ctx.bot=NS(send_message=AsyncMock())
+        await monitor.subscribe(ctx,42,True)
+        full=dict(rows=[],free=0)
+        async def notify():
+            await monitor.deliver(ctx,42,full,False)
+        await asyncio.gather(*(notify() for _ in range(8)))
+        await notify()
+        assert ctx.bot.send_message.await_count==1
+        ctx.bot.send_message.side_effect=TimeoutError()
+        try:
+            await monitor.deliver(ctx,42,None,False)
+        except TimeoutError:
+            pass
+        else:
+            raise AssertionError("Expected failed delivery")
+        ctx.bot.send_message.side_effect=None
+        await monitor.deliver(ctx,42,None,False)
+        await monitor.deliver(ctx,42,None,False)
+        assert ctx.bot.send_message.await_count==3
+        await monitor.subscribe(ctx,42,False)
+        await notify()
+        assert ctx.bot.send_message.await_count==3
+        print("PASS: preflight, 8 concurrent alerts / 1 delivery, retry, unsubscribe")
         print("PASS: reservations, no double count, stale preview rejected, reuse after expiry")
         print("PASS: migrations, capacity override, 20 contenders / 1 winner, released slot, retry")
     finally:
