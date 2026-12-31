@@ -7,11 +7,11 @@ def docker(role,script,data=b''):
     return subprocess.run(['docker','exec','-i','-w','/app/backend','remnawave-minishop-'+role+'-1','python','-B','-c',script],input=data,stdout=subprocess.PIPE,check=True).stdout.decode().strip()
 def sha(x):return hashlib.sha256(x).hexdigest()
 def canonical(x):return json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()
-def build(runtime,rev,pool,limit,key):
+def build(runtime,rev,enabled,limit,key):
     pub=key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)
     prefix='backend/polarnet_allocator/'
-    files={prefix+'__init__.py':Path('plugin.py').read_bytes(),prefix+'discovery.py':Path('discovery.py').read_bytes(),prefix+'policy.py':Path('policy.py').read_bytes(),prefix+'settings.py':f'LIMIT={limit}\n'.encode()}
-    m=dict(schema_version=1,id='polarnet-allocator',version='0.1.0-alpha.2',publisher='polarnet',publisher_public_key=base64.b64encode(pub).decode(),publisher_fingerprint=sha(pub),plugin_api=1,frontend_host_api=1,core_revision=rev,runtime=runtime,backend=dict(entry_point='polarnet_allocator:Allocator'),files={p:sha(b) for p,b in files.items()})
+    files={prefix+'__init__.py':Path('plugin.py').read_bytes(),prefix+'discovery.py':Path('discovery.py').read_bytes(),prefix+'policy.py':Path('policy.py').read_bytes(),prefix+'allocation.py':Path('allocation.py').read_bytes(),prefix+'settings.py':f'ENABLED={enabled!r}\nLIMIT={limit}\n'.encode()}
+    m=dict(schema_version=1,id='polarnet-allocator',version='0.2.0-alpha.1',publisher='polarnet',publisher_public_key=base64.b64encode(pub).decode(),publisher_fingerprint=sha(pub),plugin_api=1,frontend_host_api=1,core_revision=rev,runtime=runtime,backend=dict(entry_point='polarnet_allocator:Allocator'),files={p:sha(b) for p,b in files.items()})
     buf=io.BytesIO()
     with zipfile.ZipFile(buf,'w') as z:
         for p,b in files.items():z.writestr(p,b)
@@ -36,6 +36,8 @@ with tempfile.TemporaryDirectory() as d:
     sys.path.insert(0,d+'/backend')
     from polarnet_allocator import Allocator
     validate_plugin_api_compatibility(Allocator())
+    from db.migrator import validate_migration_chains
+    validate_migration_chains({Allocator.name:Allocator().migrations()})
     print('Package and imports OK')"""
 if __name__=='__main__':
     roles=['backend','worker']
@@ -43,18 +45,18 @@ if __name__=='__main__':
     print(info)
     if info[0]!=info[1] or not info[0][1]:sys.exit('Need matching build commits')
     cfg=json.loads(Path('config.json' if Path('config.json').exists() else 'config.example.json').read_text())
-    pool=()
+    enabled = '--lab-allocate' in sys.argv
     limit=cfg['limit']
-    if type(limit)!=int or limit<1 or len(set(pool))!=len(pool):sys.exit('Invalid configuration')
+    if type(limit)!=int or limit<1:sys.exit('Invalid configuration')
     if '--sign' not in sys.argv:
-        data,_=build(*info[0],(),limit,Ed25519PrivateKey.generate())
+        data,_=build(*info[0],enabled,limit,Ed25519PrivateKey.generate())
         for role in roles:print(role,docker(role,verify,data))
         sys.exit(0)
     os.umask(0o077)
     path=Path.home()/'.polarnet-allocator.key'
     if not path.exists():
         with path.open('xb') as f:f.write(os.urandom(32))
-    data,m=build(*info[0],pool,limit,Ed25519PrivateKey.from_private_bytes(path.read_bytes()))
+    data,m=build(*info[0],enabled,limit,Ed25519PrivateKey.from_private_bytes(path.read_bytes()))
     for role in roles:print(role,docker(role,verify,data))
-    Path('polarnet-allocator-0.1.0-alpha.2.zip').write_bytes(data)
+    Path('polarnet-allocator-0.2.0-alpha.1-'+('lab' if enabled else 'simulation')+'.zip').write_bytes(data)
     print('Public key',m['publisher_public_key'],'Fingerprint',m['publisher_fingerprint'])
