@@ -42,6 +42,26 @@ async def main():
         assert await place(25)==1
         assert await place(25)==1
         assert await place(26)==0
+        ctx=NS(session_factory=sessions)
+        async def held(users=set(),assignments=None):
+            return await scope["reservations"](ctx,users,assignments or {},("a",))
+        assert await held()=={"a":1}
+        async with sessions() as s,s.begin():
+            await s.execute(text("INSERT INTO subscriptions VALUES (25,'user25',true,NULL,now()+interval '1 day')"))
+        assert not await held({(25,"user25")},{25:"a"})
+        for users,assignments in [(set(),{}),({(25,"user25")},{25:"b"})]:
+            try:
+                await held(users,assignments)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("Inconsistent preview accepted")
+        async with sessions() as s,s.begin():
+            await s.execute(text("UPDATE subscriptions SET end_date=now()-interval '1 day'"))
+            await s.execute(text("UPDATE ext_polarnet_allocator_slots SET hold_until=now()-interval '3 minutes'"))
+        assert not await held()
+        assert await place(26)==1
+        print("PASS: reservations, no double count, stale preview rejected, reuse after expiry")
         print("PASS: migrations, capacity override, 20 contenders / 1 winner, released slot, retry")
     finally:
         async with db.begin() as conn:

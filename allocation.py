@@ -101,3 +101,24 @@ async def set_capacity(session, value):
     await lock(session)
     await session.execute(text(f"""INSERT INTO {CONFIG} VALUES (true,:value)
         ON CONFLICT(singleton) DO UPDATE SET capacity=excluded.capacity"""),dict(value=value))
+
+async def reservations(ctx, users, assignments, pool):
+    """Read only. Reject a mixed snapshot instead of offering a stale next slot."""
+    async with ctx.session_factory() as s:
+        rows = (await s.execute(text(f"""
+            SELECT a.user_id, a.panel_user_uuid, b.uid, b.squad,
+                   b.hold_until > statement_timestamp() AS held
+            FROM ({ACTIVE}) a FULL JOIN {TABLE} b ON b.uid = a.user_id
+            WHERE a.user_id IS NOT NULL OR b.hold_until > statement_timestamp()
+        """))).all()
+    if {(u,key) for u,key,_,_,_ in rows if u is not None} != users:
+        raise RuntimeError("Subscriptions changed during preview")
+    held = Counter()
+    for u,_,uid,q,locked in rows:
+        if uid is None:
+            continue  # simulation before first import
+        if q not in pool or (u is not None and assignments.get(u) != q):
+            raise RuntimeError("Check squad assignments before preview")
+        if u is None and locked:
+            held[q] += 1
+    return held

@@ -8,9 +8,30 @@ from .settings import LIMIT, ENABLED
 from .allocation import scan, save_import, upgrade, resolve, config_upgrade, capacity, set_capacity
 from functools import partial
 
-async def preview(ctx, limit, importing=False):
+def summarize(pool, ready, names, counts, held, limit):
+    selected = forecast(ready, counts + held, limit)
+    rows, lines = [], []
+    for q in pool:
+        used = counts[q] + held[q]
+        free = max(0, limit-used) if q in ready else 0
+        state = ("offline" if q not in ready else "full" if used >= limit
+                 else "critical" if used*100 >= limit*95
+                 else "warning" if used*100 >= limit*80 else "ok")
+        rows.append(dict(name=names[q],active=counts[q],reserved=held[q],free=free,
+                         limit=limit,state=state,selected=q==selected))
+        lines.append(f"{names[q]}  {counts[q]} активных · {held[q]} резерв · {free} свободно"
+                     + (" (недоступен)" if q not in ready else ""))
+    target = names[selected] if selected else None
+    lines.append("Следующий — " + (target or "нет доступных мест"))
+    return dict(rows=rows, next=target, free=sum(r["free"] for r in rows),
+                report=f"Прогноз • лимит {limit}\n" + "\n".join(lines))
+
+
+async def preview(ctx, limit, importing=False, *, detailed=False):
+    from .allocation import reservations
     panel = ctx.services["panel_service"]
-    pool, ready = await Catalog(panel).read()
+    catalog = Catalog(panel)
+    pool, ready = await catalog.read()
     if not pool:
         raise ValueError("No customer squads")
     users, assignments = await scan(ctx,pool)
@@ -19,17 +40,14 @@ async def preview(ctx, limit, importing=False):
             return "Для импорта используйте сборку симуляции."
         n = await save_import(ctx,users,assignments)
         return f"Импортировано {n}. Проверено {len(users)}."
-    counts = Counter(assignments.values())
-    names = {r["uuid"]:r["name"] for r in await panel.get_internal_squads(fresh=True)
-             if r.get("uuid") in pool}
-    selected = forecast(ready, counts, limit)
-    lines = [f"{names[q]}  {counts[q]}/{limit}" + ("" if q in ready else " (недоступен)") for q in pool]
-    lines.append("Следующий — " + (names[selected] if selected else "нет доступных мест"))
-    return "Симуляция • MiniShop\n" + "\n".join(lines)
+    held = await reservations(ctx,users,assignments,pool)
+    data = summarize(pool, ready, catalog.names, Counter(assignments.values()), held, limit)
+    return data if detailed else data["report"]
+
 
 class Allocator(Plugin):
     name="polarnet-allocator"
-    version="0.2.0-alpha.2"
+    version="0.2.0-alpha.3"
     plugin_api_min_version=plugin_api_max_version=1
     def migrations(self):
         from db.migrator import Migration
@@ -57,16 +75,16 @@ class Allocator(Plugin):
                     raise web.HTTPBadRequest()
             async with ctx.session_factory() as s:
                 limit=await capacity(s,LIMIT)
-            report=None
+            data={}
             if request.method=="GET" and request.query.get("preview")=="1":
                 if gate.locked():
                     raise web.HTTPTooManyRequests()
                 async with gate:
                     try:
-                        report=await asyncio.wait_for(preview(ctx,limit),20)
+                        data=await asyncio.wait_for(preview(ctx,limit,detailed=True),20)
                     except Exception:
                         raise web.HTTPServiceUnavailable() from None
-            return web.json_response(dict(limit=limit,lab=ENABLED,report=report),
+            return web.json_response(dict(limit=limit,lab=ENABLED,**data),
                                      headers={"Cache-Control":"no-store"})
 
         path="/api/admin/polarnet-allocator"

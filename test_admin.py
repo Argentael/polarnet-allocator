@@ -21,6 +21,7 @@ class AdminTests(IsolatedAsyncioTestCase):
             "bot.app.web.admin_api_impl.auth":NS(_require_admin_user_id=self.auth)}):
             exec(Path("plugin.py").read_text(),scope)
             scope["Allocator"]().setup_web(NS(session_factory=MagicMock()),app,scope="webapp")
+        self.scope=scope
         self.routes={r.method:r.handler for r in app.router.routes()}
 
     async def test_no_access(self):
@@ -38,3 +39,21 @@ class AdminTests(IsolatedAsyncioTestCase):
     async def test_reject_form(self):
         with self.assertRaises(web.HTTPUnsupportedMediaType):
             await self.routes["POST"](make_mocked_request("POST","/"))
+
+    async def test_thresholds(self):
+        from collections import Counter
+        self.scope["forecast"]=__import__("discovery").forecast
+        pool=tuple("abcde")
+        report=self.scope["summarize"](pool,pool[1:],{k:k for k in pool},
+            Counter(a=1,b=99,c=95,d=80,e=79), Counter(b=1),100)
+        self.assertEqual(report["next"],"c")
+        self.assertEqual(report["free"],46)
+        self.assertEqual([r["state"] for r in report["rows"]],
+                         ["offline","full","critical","warning","ok"])
+
+    async def test_report_read_only(self):
+        import json
+        self.scope["preview"]=AsyncMock(return_value=dict(rows=[],free=0,next=None))
+        response=await self.routes["GET"](make_mocked_request("GET","/?preview=1"))
+        self.assertEqual(json.loads(response.text)["free"],0)
+        self.save.assert_not_called()

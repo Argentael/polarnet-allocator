@@ -36,6 +36,7 @@ class Catalog:
                 return self.snapshot
             rows = await self.panel.get_internal_squads(fresh=True)
             pool = discover(rows)
+            self.names = {str(UUID(str(r["uuid"]))): r["name"] for r in rows if str(r.get("uuid")).lower() in pool}
             ready = []
             for uid in pool:
                 item = next(r for r in rows if str(r.get("uuid")).lower() == uid)
