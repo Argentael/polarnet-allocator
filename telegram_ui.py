@@ -26,7 +26,7 @@ def dashboard(data, limit, override, page, lab, alerts, settings=False):
         lines += ["", "<b>Настройки</b>", f"Лимит на сквад · {limit}", alert_label,
                   "", "Проверка каждые 5 минут. Пороги загрузки — 80%, 95% и 100%.",
                   "", "Изменить лимит можно в MiniShop → Плагины → POLARNET Allocator → Настройки.",
-                  "Для разового прогноза отправьте <code>/allocator 50</code>."]
+                  "Разовый лимит — <code>/allocator 50</code>. Прогноз для 100 новых клиентов — <code>/allocator plan 100</code>."]
         buttons.append([button("🔕 Выключить уведомления" if alerts else "🔔 Включить уведомления",
                                "off" if alerts else "on")])
         buttons.append([button("‹ К отчёту", "show")])
@@ -53,7 +53,7 @@ def dashboard(data, limit, override, page, lab, alerts, settings=False):
             if excess:
                 lines.append(f"Превышение на {excess}")
             if r["state"]=="offline":
-                lines.append("Сквад недоступен")
+                lines.append(escape(r.get("reason") or "Сквад недоступен"))
         lines += ["", ("🎯 Следующий сквад\n<code>"+escape(data["next"])+"</code>"
                        if data["next"] else "🔴 <b>Нет доступных мест</b>"), "", alert_label]
         if pages>1:
@@ -66,6 +66,27 @@ def dashboard(data, limit, override, page, lab, alerts, settings=False):
         if override:
             buttons.append([button("К текущему лимиту","show",":0:0")])
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def plan_text(data, count, limit):
+    left = count
+    chunks = []
+    for row in data["rows"]:
+        if row["state"]=="offline":
+            continue
+        take = min(left, max(0, limit-row["active"]-row["reserved"]))
+        if take:
+            start = count-left+1
+            left -= take
+            span = str(start) if take==1 else f"{start}–{count-left}"
+            chunks.append(f'{span} → <code>{escape(row["name"])}</code> · +{take}')
+    lines = ["<b>Прогноз для новых клиентов</b>",f"Заявок {count} · Лимит {limit}",""]
+    lines.extend(chunks[:24])
+    if len(chunks)>24:
+        lines.append(f"Ещё сквадов в расчёте — {len(chunks)-24}")
+    lines += ["",f"Получат место · {count-left}",f"Без места · {left}",
+              "Разовый расчёт без записи и резервирования."]
+    return "\n".join(lines)
 
 
 def attach(router, ctx, preview, capacity, default, lab):
@@ -92,6 +113,8 @@ def attach(router, ctx, preview, capacity, default, lab):
                 prefs = action in ("prefs","on","off")
                 data = None if prefs else await asyncio.wait_for(
                     preview(ctx, override or limit, detailed=True), 20)
+                if action=="plan":
+                    return await message.answer(plan_text(data,page,override or limit),parse_mode="HTML")
                 body, markup = dashboard(data, limit, override, page, live, alerts, prefs)
                 send = message.edit_text if edit else message.answer
                 await send(body, reply_markup=markup, parse_mode="HTML")
@@ -110,7 +133,10 @@ def attach(router, ctx, preview, capacity, default, lab):
         args = message.text.split()[1:]
         actions = {(): "show", ("settings",):"prefs", ("alerts","on"):"on",
                    ("alerts","off"):"off", ("import","confirm"):"import"}
-        if tuple(args) in actions:
+        if len(args) in (2,3) and args[0]=="plan" and all(
+            0<len(n)<=6 and n.isdecimal() and 1<=int(n)<=100000 for n in args[1:]):
+            await run(message,message.from_user.id,"plan",int(args[2]) if len(args)==3 else 0,int(args[1]))
+        elif tuple(args) in actions:
             await run(message, message.from_user.id, actions[tuple(args)])
         elif len(args)==1 and len(args[0])<=6 and args[0].isdecimal() and 1<=int(args[0])<=100000:
             await run(message, message.from_user.id, "show", int(args[0]))

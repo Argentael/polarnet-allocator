@@ -43,12 +43,14 @@ async def preview(ctx, limit, importing=False, *, detailed=False):
         return f"Импортировано {n}. Проверено {len(users)}."
     held = await reservations(ctx,users,assignments,pool)
     data = summarize(pool, ready, catalog.names, Counter(assignments.values()), held, limit)
+    for uid,row in zip(pool,data["rows"]):
+        row.update(catalog.diagnostics[uid])
     return data if detailed else data["report"]
 
 
 class Allocator(Plugin):
     name="polarnet-allocator"
-    version="0.3.0-beta.1"
+    version="0.3.0-beta.2"
     plugin_api_min_version=plugin_api_max_version=1
     def migrations(self):
         from db.migrator import Migration

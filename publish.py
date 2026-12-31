@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 ROOT=Path(__file__).resolve().parent
-VERSION="0.3.0-beta.1"
+VERSION="0.3.0-beta.2"
 NAME=f"polarnet-allocator-{VERSION}.zip"
 INDEX="minishop-plugin.json"
 REMOTE="https://github.com/Argentael/polarnet-allocator.git"

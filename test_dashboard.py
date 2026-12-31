@@ -78,3 +78,19 @@ class DashboardTests(IsolatedAsyncioTestCase):
         self.assertNotIn("ACCESS-CUSTOMERS-13",body)
         self.assertIn("запись включена",body)
         self.assertTrue(all(len(b.callback_data.encode())<=64 for row in buttons.inline_keyboard for b in row))
+
+    async def test_plan(self):
+        self.msg.text="/allocator plan 105 100"
+        self.preview.return_value=report(2)
+        await self.command(self.msg)
+        body=self.msg.answer.await_args.args[0]
+        self.assertIn("1–90",body)
+        self.assertIn("91–105",body)
+        self.assertIn("Без места · 0",body)
+        self.monitor.subscribe.assert_not_awaited()
+
+    async def test_unavailable_plan(self):
+        data=report(2)
+        data["rows"][0]["state"]="offline"
+        data["rows"][1]["reserved"]=3
+        self.assertIn("Без места · 13",ui.plan_text(data,100,100))

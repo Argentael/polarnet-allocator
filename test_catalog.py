@@ -26,3 +26,15 @@ class Tests(IsolatedAsyncioTestCase):
         self.assertIsNone(forecast(['a'],{'a':100},100))
         self.assertEqual(forecast(['a','b'],{'a':100},100),'b')
         self.assertEqual(forecast(['a','b'],{'a':99},100),'a')
+
+    async def test_diagnostics(self):
+        api=AsyncMock()
+        api.get_internal_squads.return_value=[dict(row(f"{n:02}",n), inbounds=[] if n==1 else [{}]) for n in range(1,6)]
+        api.get_internal_squad_accessible_nodes.side_effect=[None,[],[{"uuid":"xyz"}],[{"nodeUuid":"xyz"}]]
+        c=Catalog(api)
+        pool,ready=await c.read()
+        self.assertEqual(ready,pool[-2:])
+        diag=[c.diagnostics[key] for key in pool]
+        self.assertEqual(len(set(d["reason"] for d in diag[:3])),3)
+        self.assertEqual(diag[3]["shared"],["ACCESS-CUSTOMERS-05"])
+        self.assertNotIn("xyz",str(diag))
