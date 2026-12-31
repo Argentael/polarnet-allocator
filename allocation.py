@@ -58,6 +58,7 @@ async def resolve(ctx, *, catalog, limit):
     s = ctx.session
     await lock(s)
     await s.flush()
+    limit = await capacity(s,limit)
     missing = await s.scalar(text(f"""SELECT EXISTS (
         SELECT 1 FROM ({ACTIVE}) a LEFT JOIN {TABLE} b ON b.uid=a.user_id
         WHERE b.uid IS NULL AND a.user_id<>:uid)"""),dict(uid=ctx.user_id))
@@ -83,3 +84,20 @@ async def resolve(ctx, *, catalog, limit):
         """),dict(uid=ctx.user_id,q=picked))
     return PanelSquadResolution(extra_internal_squads=(picked,),
         removed_internal_squads=tuple(q for q in pool if q!=picked))
+
+CONFIG = "ext_polarnet_allocator_config"
+
+def config_upgrade(conn):
+    conn.execute(text(f"""CREATE TABLE IF NOT EXISTS {CONFIG}(
+        singleton boolean PRIMARY KEY CHECK(singleton),
+        capacity integer NOT NULL CHECK(capacity BETWEEN 1 AND 100000))"""))
+
+async def capacity(session, default):
+    return await session.scalar(text(f"SELECT capacity FROM {CONFIG}")) or default
+
+async def set_capacity(session, value):
+    if type(value) is not int or not 1 <= value <= 100000:
+        raise ValueError("Invalid capacity")
+    await lock(session)
+    await session.execute(text(f"""INSERT INTO {CONFIG} VALUES (true,:value)
+        ON CONFLICT(singleton) DO UPDATE SET capacity=excluded.capacity"""),dict(value=value))

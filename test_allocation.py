@@ -18,7 +18,7 @@ class Tests(IsolatedAsyncioTestCase):
         self.save=scope["save_import"]
         self.catalog=NS(read=AsyncMock(return_value=(('a','b'),('a','b'))))
         self.s=NS(get_bind=lambda:NS(dialect=NS(name="postgresql")),
-            execute=AsyncMock(),flush=AsyncMock(),scalar=AsyncMock(side_effect=['read committed',False]))
+            execute=AsyncMock(),flush=AsyncMock(),scalar=AsyncMock(side_effect=['read committed',None,False]))
         self.ctx=NS(session=self.s,trigger="activation",user_id=2,managed_internal_squads=('a','other'))
 
     async def place(self,rows):
@@ -47,7 +47,7 @@ class Tests(IsolatedAsyncioTestCase):
         self.s.execute.assert_not_awaited()
 
     async def test_missing(self):
-        self.s.scalar.side_effect=['read committed',True]
+        self.s.scalar.side_effect=['read committed',None,True]
         with self.assertRaisesRegex(RuntimeError,'Import'):
             await self.place([])
 

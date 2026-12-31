@@ -5,7 +5,7 @@ from aiogram.filters import Command
 from bot.plugins.spec import Plugin
 from .discovery import Catalog, forecast
 from .settings import LIMIT, ENABLED
-from .allocation import scan, save_import, upgrade, resolve
+from .allocation import scan, save_import, upgrade, resolve, config_upgrade, capacity, set_capacity
 from functools import partial
 
 async def preview(ctx, limit, importing=False):
@@ -29,11 +29,49 @@ async def preview(ctx, limit, importing=False):
 
 class Allocator(Plugin):
     name="polarnet-allocator"
-    version="0.2.0-alpha.1"
+    version="0.2.0-alpha.2"
     plugin_api_min_version=plugin_api_max_version=1
     def migrations(self):
         from db.migrator import Migration
-        return [Migration(self.name+".0001_slots","Create allocator slots",upgrade)]
+        return [Migration(self.name+".0001_slots","Create allocator slots",upgrade),
+                Migration(self.name+".0002_config","Configure capacity",config_upgrade)]
+
+    def setup_web(self,ctx,app,*,scope):
+        if scope != "webapp":
+            return
+        from aiohttp import web
+        from bot.app.web.admin_api_impl.auth import _require_admin_user_id
+        gate = asyncio.Lock()
+
+        async def handler(request):
+            _require_admin_user_id(request)
+            if request.method == "POST":
+                if request.content_type != "application/json":
+                    raise web.HTTPUnsupportedMediaType()
+                try:
+                    body = await request.json()
+                    value = body.get("limit") if isinstance(body,dict) else None
+                    async with ctx.session_factory() as s, s.begin():
+                        await set_capacity(s,value)
+                except ValueError:
+                    raise web.HTTPBadRequest()
+            async with ctx.session_factory() as s:
+                limit=await capacity(s,LIMIT)
+            report=None
+            if request.method=="GET" and request.query.get("preview")=="1":
+                if gate.locked():
+                    raise web.HTTPTooManyRequests()
+                async with gate:
+                    try:
+                        report=await asyncio.wait_for(preview(ctx,limit),20)
+                    except Exception:
+                        raise web.HTTPServiceUnavailable() from None
+            return web.json_response(dict(limit=limit,lab=ENABLED,report=report),
+                                     headers={"Cache-Control":"no-store"})
+
+        path="/api/admin/polarnet-allocator"
+        app.router.add_get(path,handler,allow_head=False)
+        app.router.add_post(path,handler)
 
     def setup(self,ctx):
         if ENABLED:
@@ -49,7 +87,8 @@ class Allocator(Plugin):
                 try:
                     parts=message.text.split()
                     importing=parts[1:]==["import","confirm"]
-                    limit=int(parts[1]) if len(parts)==2 else LIMIT
+                    async with ctx.session_factory() as session:
+                        limit=int(parts[1]) if len(parts)==2 else await capacity(session,LIMIT)
                     if not 1<=limit<=100000 or (len(parts)>2 and not importing):
                         raise ValueError()
                     result=await asyncio.wait_for(preview(ctx,limit,importing),20)
