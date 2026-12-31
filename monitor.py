@@ -13,10 +13,24 @@ def alerts_upgrade(conn):
         recipient bigint PRIMARY KEY, snapshot text NOT NULL DEFAULT '{{}}')"""))
 
 
+async def authorized(session, uid):
+    from bot.services.account_roles import is_admin
+    from db.dal.user_reads_dal import get_user_by_telegram_id
+    if uid <= 0:
+        return False
+    account = await get_user_by_telegram_id(session, uid)
+    return bool(account and not account.is_banned and await is_admin(session, int(account.user_id)))
+
+
+async def subscribed(session, uid):
+    return bool(await session.scalar(text(
+        f"SELECT 1 FROM {ALERTS} WHERE recipient=:id"), {"id": uid}))
+
+
 async def subscribe(ctx, uid, enable):
-    if uid not in ctx.settings.ADMIN_IDS or uid <= 0:
-        return "Получатель должен быть указан в ADMIN_IDS."
     async with ctx.session_factory() as session, session.begin():
+        if not await authorized(session, uid):
+            raise PermissionError("Administrator access required")
         query = (f"INSERT INTO {ALERTS}(recipient) VALUES (:id) ON CONFLICT DO NOTHING"
                  if enable else f"DELETE FROM {ALERTS} WHERE recipient=:id")
         await session.execute(text(query), {"id": uid})
@@ -46,7 +60,7 @@ async def deliver(ctx, recipient, report, lab):
     async with ctx.session_factory() as s, s.begin():
         raw = await s.scalar(text(f"""SELECT snapshot FROM {ALERTS}
             WHERE recipient=:id FOR UPDATE SKIP LOCKED"""), {"id": recipient})
-        if raw is None or recipient not in ctx.settings.ADMIN_IDS:
+        if raw is None or not await authorized(s, recipient):
             return
         before = json.loads(raw)
         if report is None:
@@ -55,9 +69,9 @@ async def deliver(ctx, recipient, report, lab):
         else:
             current, lines = changes(before, report)
         if lines:
-            title = "POLARNET · Стенд" if lab else "POLARNET · Симуляция"
+            title = "🐻 POLARNET · " + ("Стенд" if lab else "Симуляция")
             await asyncio.wait_for(ctx.bot.send_message(
-                recipient, (title+"\n"+"\n".join(lines))[:3900], parse_mode=None), 8)
+                recipient, (title+"\n\n"+"\n".join(lines))[:3900], parse_mode=None), 8)
         if current != before:
             await s.execute(text(f"UPDATE {ALERTS} SET snapshot=:value WHERE recipient=:id"),
                             dict(value=json.dumps(current), id=recipient))
@@ -67,7 +81,7 @@ async def tick(ctx, preview, lab, default):
     from .allocation import capacity
     async with ctx.session_factory() as s:
         recipients = set((await s.execute(text(f"SELECT recipient FROM {ALERTS}"))).scalars())
-        recipients.intersection_update(ctx.settings.ADMIN_IDS)
+        recipients = [uid for uid in recipients if await authorized(s, uid)]
         if not recipients:
             return
         limit = await capacity(s, default)

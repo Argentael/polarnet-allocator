@@ -66,7 +66,25 @@ async def main():
         assert await scope["available"](ctx,catalog,26,["a"],100)
         assert not await scope["available"](ctx,catalog,27,["a"],100)
         assert await scope["available"](ctx,catalog,27,["other"],100)
-        ctx.settings=NS(ADMIN_IDS=[42])
+        # A is full. Two simultaneous signups compete for the last slot in B.
+        both=NS(read=AsyncMock(return_value=(("a","b"),("a","b"))))
+        async def signup(uid, trigger="activation"):
+            async with sessions() as session,session.begin():
+                event=NS(session=session,user_id=uid,managed_internal_squads=("a","service"),trigger=trigger)
+                try:
+                    result=await scope["resolve"](event,catalog=both,limit=100)
+                except RuntimeError as err:
+                    if str(err)!="POLARNET capacity exhausted":
+                        raise
+                    return None
+                assert "service" not in result.removed_internal_squads
+                return result.extra_internal_squads[0]
+        assert await signup(26,"extension")=="a"
+        winners=await asyncio.gather(signup(27),signup(28))
+        assert winners.count("b")==1 and winners.count(None)==1
+        assert await signup(27+winners.index("b"),"extension")=="b"
+        print("PASS: A full, B assigned once, extension sticky, service preserved")
+        monitor.authorized=AsyncMock(return_value=True)
         ctx.bot=NS(send_message=AsyncMock())
         await monitor.subscribe(ctx,42,True)
         full=dict(rows=[],free=0)
@@ -86,6 +104,10 @@ async def main():
         await monitor.deliver(ctx,42,None,False)
         await monitor.deliver(ctx,42,None,False)
         assert ctx.bot.send_message.await_count==3
+        monitor.authorized.return_value=False
+        await notify()
+        assert ctx.bot.send_message.await_count==3
+        monitor.authorized.return_value=True
         await monitor.subscribe(ctx,42,False)
         await notify()
         assert ctx.bot.send_message.await_count==3

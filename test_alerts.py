@@ -5,7 +5,7 @@ from unittest.mock import patch, AsyncMock
 from types import SimpleNamespace as NS
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from monitor import changes, subscribe
+from monitor import changes, authorized
 
 
 def report(state,free):
@@ -22,8 +22,20 @@ class AlertTests(IsolatedAsyncioTestCase):
             self.assertEqual(len(lines),count)
 
     async def test_recipient(self):
-        ctx=NS(settings=NS(ADMIN_IDS=[1]))
-        self.assertIn("ADMIN_IDS",await subscribe(ctx,2,True))
+        account=NS(user_id=99,is_banned=False)
+        lookup=AsyncMock(return_value=account)
+        role=AsyncMock(return_value=True)
+        with patch.dict(sys.modules,{"bot.services.account_roles":NS(is_admin=role),
+                "db.dal.user_reads_dal":NS(get_user_by_telegram_id=lookup)}):
+            self.assertTrue(await authorized(None,42))
+            role.assert_awaited_once_with(None,99)
+            role.return_value=False
+            self.assertFalse(await authorized(None,42))
+            role.return_value=True
+            account.is_banned=True
+            self.assertFalse(await authorized(None,42))
+            lookup.return_value=None
+            self.assertFalse(await authorized(None,42))
 
     async def asyncSetUp(self):
         self.check=AsyncMock(return_value=False)

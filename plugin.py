@@ -1,7 +1,6 @@
 """Simulation by default. Allocation requires an explicit staging build."""
 import asyncio
 from collections import Counter
-from aiogram.filters import Command
 from bot.plugins.spec import Plugin
 from .discovery import Catalog, forecast
 from .settings import LIMIT, ENABLED
@@ -47,7 +46,7 @@ async def preview(ctx, limit, importing=False, *, detailed=False):
 
 class Allocator(Plugin):
     name="polarnet-allocator"
-    version="0.2.0-alpha.4"
+    version="0.2.0-alpha.5"
     plugin_api_min_version=plugin_api_max_version=1
     def migrations(self):
         from db.migrator import Migration
@@ -110,27 +109,5 @@ class Allocator(Plugin):
             register_panel_squads_resolver(partial(resolve,catalog=Catalog(ctx.services["panel_service"]),limit=LIMIT))
 
     def setup_bot(self,ctx,*,user_root,admin_root):
-        lock=asyncio.Lock()
-        async def report(message):
-            if message.chat.type!="private" or lock.locked():
-                return
-            async with lock:
-                try:
-                    parts=message.text.split()
-                    if parts[1:] in (["alerts","on"],["alerts","off"]):
-                        from .monitor import subscribe
-                        result=await subscribe(ctx,message.from_user.id,parts[-1]=="on")
-                        await message.answer(result,parse_mode=None)
-                        return
-                    importing=parts[1:]==["import","confirm"]
-                    async with ctx.session_factory() as session:
-                        limit=int(parts[1]) if len(parts)==2 else await capacity(session,LIMIT)
-                    if not 1<=limit<=100000 or (len(parts)>2 and not importing):
-                        raise ValueError()
-                    result=await asyncio.wait_for(preview(ctx,limit,importing),20)
-                except asyncio.TimeoutError:
-                    result="Панель не ответила за 20 секунд. Прогноз отменён."
-                except Exception:
-                    result="Прогноз отменён. Проверьте лимит, доступ к панели и назначения."
-                await message.answer(result[:4000],parse_mode=None)
-        admin_root.message.register(report, Command("allocator"))
+        from .telegram_ui import attach
+        attach(admin_root, ctx, preview, capacity, LIMIT, ENABLED)
