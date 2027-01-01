@@ -15,7 +15,7 @@ def build(runtime,rev,enabled,limit,key):
     for module in ("monitor.py","checkout.py","telegram_ui.py","runtime.py"):
         files[prefix+module]=Path(module).read_bytes()
     files["frontend/admin.js"]=Path("admin.js").read_bytes()
-    m=dict(frontend=dict(entry="admin.js",settings_tabs=[dict(id="allocator",view="allocator",label="POLARNET Allocator",order=10)]),schema_version=1,id='polarnet-allocator',version='0.3.0-beta.2',publisher='polarnet',publisher_public_key=base64.b64encode(pub).decode(),publisher_fingerprint=sha(pub),plugin_api=1,frontend_host_api=1,core_revision=rev,runtime=runtime,backend=dict(entry_point='polarnet_allocator:Allocator'),files={p:sha(b) for p,b in files.items()})
+    m=dict(frontend=dict(entry="admin.js",settings_tabs=[dict(id="allocator",view="allocator",label="POLARNET Allocator",order=10)]),schema_version=1,id='polarnet-allocator',version='0.3.0-beta.3',publisher='polarnet',publisher_public_key=base64.b64encode(pub).decode(),publisher_fingerprint=sha(pub),plugin_api=1,frontend_host_api=1,core_revision=rev,runtime=runtime,backend=dict(entry_point='polarnet_allocator:Allocator'),files={p:sha(b) for p,b in files.items()})
     buf=io.BytesIO()
     with zipfile.ZipFile(buf,'w') as z:
         for p,b in files.items():z.writestr(p,b)
@@ -65,7 +65,7 @@ if __name__=='__main__':
         with path.open('xb') as f:f.write(os.urandom(32))
     data,m=build(*info[0],enabled,limit,Ed25519PrivateKey.from_private_bytes(path.read_bytes()))
     for role in roles:print(role,docker(role,verify,data))
-    artifact='polarnet-allocator-0.3.0-beta.2.zip'
+    artifact='polarnet-allocator-0.3.0-beta.3.zip'
     Path(artifact).write_bytes(data)
     Path("minishop-plugin.json").write_bytes(canonical(dict(schema_version=1,
         version=m["version"],artifact=artifact,sha256=sha(data))))

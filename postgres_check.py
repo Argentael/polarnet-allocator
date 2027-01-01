@@ -9,7 +9,11 @@ import policy, monitor
 
 async def main():
     scope = dict(__package__="fixture")
-    with patch.dict(sys.modules,{"bot.infra.panel_squads":NS(PanelSquadResolution=NS),
+    core = None
+    if os.getenv("MINISHOP_BACKEND"):
+        sys.path.insert(0, os.environ["MINISHOP_BACKEND"])
+        from bot.infra import panel_squads as core
+    with patch.dict(sys.modules,{"bot.infra.panel_squads":core or NS(PanelSquadResolution=NS),
                                   "fixture.policy":policy}):
         exec(Path("allocation.py").read_text(), scope)
     sys.modules["fixture.allocation"]=NS(**scope)
@@ -107,8 +111,31 @@ async def main():
         assert await hold(50+winner)
         assert await hold(50+winner)
         assert await hold(25)
+        # A renewal must keep its place even if the original subscription expires
+        # while the buyer is still paying. B is already reserved by another user.
+        async with sessions() as s, s.begin():
+            await s.execute(text("UPDATE subscriptions SET end_date=now()-interval '1 second'"))
+        assert not await hold(101), "renewal lost its place during checkout"
+        assert await hold(25)
+        async with sessions() as s, s.begin():
+            await s.execute(text("UPDATE subscriptions SET end_date=now()+interval '1 day'"))
+        print("PASS: renewal protected across expiry")
         async with sessions() as s:
             assert len(await runtime["journal"](s))==4
+        if core:
+            async def resolver(event):
+                return await runtime["route"](event, catalog=both, limit=100)
+            core.register_panel_squads_resolver(resolver)
+            try:
+                for trigger in ("create", "activation", "extension", "switch", "sync"):
+                    async with sessions() as s, s.begin():
+                        event = core.PanelSquadResolutionContext(
+                            s, 50+winner, None, None, None, None, ("a","service"), trigger, False)
+                        decision = await core.resolve_panel_squads(event)
+                        assert decision.effective_squads(event.managed_internal_squads) == ("service","b")
+                print("PASS: MiniShop resolver, five triggers, service preserved")
+            finally:
+                core.reset_panel_squads_resolvers()
         await runtime["change"](ctx,42,False,None)
         assert await hold(100)
         try:

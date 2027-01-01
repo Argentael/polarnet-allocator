@@ -78,10 +78,11 @@ async def resolve(ctx, *, catalog, limit, check_mode=None):
     if any(active and squad not in pool for _,squad,active in rows):
         raise RuntimeError("Reserved or active squad missing")
     if ctx.trigger=="checkout" and live:
+        # Active subscriptions may have no live hold. Protect renewals too.
         if check_mode:
             await s.execute(text(f"""UPDATE {TABLE} SET ticket=NULL,
                 hold_until=greatest(hold_until,statement_timestamp()+interval '15 minutes')
-                WHERE uid=:uid AND hold_until>statement_timestamp()"""),dict(uid=ctx.user_id))
+                WHERE uid=:uid"""),dict(uid=ctx.user_id))
         return None
     if ctx.trigger == "sync" and not live:
         if prev is None:
@@ -92,7 +93,7 @@ async def resolve(ctx, *, catalog, limit, check_mode=None):
         duration = 900 if ctx.trigger=="checkout" else 120
         await s.execute(text(f"""INSERT INTO {TABLE}(uid,squad,hold_until)
           VALUES (:uid,:q,statement_timestamp()+interval '1 second' * :seconds)
-          ON CONFLICT(uid) DO UPDATE SET squad=excluded.squad,hold_until=excluded.hold_until
+          ON CONFLICT(uid) DO UPDATE SET squad=excluded.squad,hold_until=excluded.hold_until,ticket=NULL
         """),dict(uid=ctx.user_id,q=picked,seconds=duration))
         if check_mode:
             await s.execute(text(f"UPDATE {TABLE} SET ticket=:ticket WHERE uid=:uid"),

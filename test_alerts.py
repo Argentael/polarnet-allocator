@@ -64,6 +64,12 @@ class AlertTests(IsolatedAsyncioTestCase):
         self.assertEqual(result.status,409)
         self.assertEqual(self.created,0)
 
+    async def test_string_false_is_not_a_gift(self):
+        for value in ("false", "0", "off"):
+            result = await self.client.post("/api/payments", json={"tariff_key":"prime","gift":value})
+            self.assertEqual(result.status, 409)
+        self.assertEqual(self.created, 0)
+
     async def test_unavailable(self):
         self.check.side_effect=TimeoutError()
         result=await self.client.post("/api/payments",json={"tariff_key":"prime"})

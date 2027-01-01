@@ -50,7 +50,7 @@ async def preview(ctx, limit, importing=False, *, detailed=False):
 
 class Allocator(Plugin):
     name="polarnet-allocator"
-    version="0.3.0-beta.2"
+    version="0.3.0-beta.3"
     plugin_api_min_version=plugin_api_max_version=1
     def migrations(self):
         from db.migrator import Migration

@@ -9,7 +9,7 @@ body{margin:0;background:radial-gradient(ellipse at 30% 0%,#28224e,transparent 6
 main{width:min(600px,94%);margin:auto;padding:36px 0}
 header{display:flex;align-items:center;justify-content:space-between;margin:0 6px 24px}
 header b{letter-spacing:3px}header span{font-size:12px;color:#bdafff}footer{font-size:13px;color:#aeaccd;text-align:center;padding:8px 14px}
-</style><main><header><b>POLARNET</b><span>Allocator · 0.3.0-beta.2</span></header>
+</style><main><header><b>POLARNET</b><span>Allocator · 0.3.0-beta.3</span></header>
 <div id="app"></div><footer>Автономная демонстрация на тестовых данных. Сквады и ноды приведены для примера. Подключения к серверу нет.</footer>
 </main><script>"""+ui+"""
 const rows=[1,2].map(n=>({name:"ACCESS-CUSTOMERS-0"+n,active:n===1?10:0,reserved:0,limit:100,free:n===1?90:100,state:"ok",inbounds:2,nodes:1,shared:["ACCESS-CUSTOMERS-0"+(3-n)]}))

@@ -1,5 +1,8 @@
 """Runtime guard for POST /api/payments in MiniShop 3.9.1."""
 import asyncio
+from pydantic import TypeAdapter, ValidationError
+
+_GIFT = TypeAdapter(bool)
 from aiohttp import web
 
 
@@ -22,11 +25,16 @@ def guard(ctx, catalog, default):
             raise web.HTTPBadRequest() from None
         if not isinstance(payload, dict):
             raise web.HTTPBadRequest()
+        # Match MiniShop WebAppPaymentCreatePayload.gift coercion.
+        try:
+            gift = _GIFT.validate_python(payload.get("gift", False))
+        except ValidationError:
+            raise web.HTTPBadRequest() from None
         mode = _sale_mode_base(str(payload.get("sale_mode") or ""))
         key = str(payload.get("tariff_key") or "").strip()
         cfg = ctx.settings.tariffs_config
-        if not cfg or not key or mode not in {"","subscription"} or payload.get("gift") or (
-            payload.get("method")=="subscription_days"
+        if not cfg or not key or mode not in {"","subscription"} or gift or (
+            str(payload.get("method") or "").strip().lower()=="subscription_days"
         ):
             return await handler(request)
         try:
